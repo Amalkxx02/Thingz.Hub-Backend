@@ -1,7 +1,7 @@
 from pydantic import BaseModel, AfterValidator
 from typing import Annotated
 
-from .utils import is_empty
+from app.common.utils import is_empty
 
 
 class RoomAdd(BaseModel):

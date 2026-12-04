@@ -49,6 +49,7 @@ class EdgeDeviceModel(BaseModel):
     mac_address:MacAddress
     firmware:str
     ip_address:IpAddress
+    is_registered: bool = True
 
 class DeviceKeyRotationModel(BaseModel):
     hashed_key: bytes

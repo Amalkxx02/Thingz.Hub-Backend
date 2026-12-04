@@ -47,7 +47,10 @@ async def verify_device_session(
     x_device_token: str = Header(...),
     cache: CacheDB = Depends(get_cache_db),
 ):
-    if not await cache.get(x_device_id) == x_device_token:
+    cached_token = await cache.get(x_device_id)
+    if isinstance(cached_token, bytes):
+        cached_token = cached_token.decode()
+    if cached_token != x_device_token:
         raise exceptions.INVALID_CREDENTIALS
 
     return x_device_id

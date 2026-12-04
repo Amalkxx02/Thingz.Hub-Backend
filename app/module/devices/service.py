@@ -42,7 +42,7 @@ async def get_device_by_id(
 
 async def list_devices_by_user_id(
     db: AsyncSession, pagination: PaginationParams, filter: DeviceFilter, user_id: UUID
-) -> list[DeviceResponse | None]:
+) -> list[DeviceListResponse]:
     filters = filter.model_dump(exclude_none=True)
     devices = await device_crud.list_devices_by_user_id(
         db, pagination, filters, user_id
@@ -172,7 +172,7 @@ async def verify_device(
     if not device_id:
         return DeviceVerifyResponse(verified=False)
 
-    if not device.id == device_id:
+    if device.id != device_id:
         return DeviceVerifyResponse(verified=False)
 
     session_token = generate_secure_string()

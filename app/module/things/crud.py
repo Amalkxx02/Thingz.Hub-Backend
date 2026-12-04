@@ -45,9 +45,20 @@ async def user_thingz(db: AsyncSession, user_id: UUID):
     return result.scalars().all()
 
 
-# messy code need to fix
 @handle_db_errors
 async def update_thing(db: AsyncSession, thing_id: UUID, user_id: UUID, payload: dict):
+    if not payload:
+        result = await db.execute(
+            select(Thing.name, Thing.unit).where(
+                Thing.id == thing_id,
+                Thing.device_id.in_(select(Device.id).where(Device.user_id == user_id)),
+            )
+        )
+        row = result.one_or_none()
+        if not row:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "No thing found to update")
+        return row
+
     stmt = (
         update(Thing)
         .where(
@@ -59,11 +70,12 @@ async def update_thing(db: AsyncSession, thing_id: UUID, user_id: UUID, payload:
     )
     try:
         result = await db.execute(stmt)
-        if not result.scalar_one_or_none():
+        row = result.one_or_none()
+        if not row:
             await db.rollback()
             raise HTTPException(status.HTTP_404_NOT_FOUND, "No thing found to update")
         await db.commit()
-        return result.scalar_one()
+        return row
     except StatementError as e:
         await db.rollback()
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Invalid input: {str(e)}")

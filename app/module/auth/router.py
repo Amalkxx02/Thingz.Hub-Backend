@@ -75,7 +75,7 @@ async def refresh_token(
     db: AsyncSession = Depends(get_db),
     token: RefreshTokenResponse = Depends(get_refresh_session),
 ):
-    return auth_service.refresh_token(db, token)
+    return await auth_service.refresh_token(db, token)
 
 
 @router.post(
@@ -106,23 +106,12 @@ async def password_reset(
 @router.patch(
     "/reset",
     status_code=status.HTTP_200_OK,
-    response_class=HTMLResponse,
-    # include_in_schema=False,
+    response_model=MessageResponse,
 )
 async def verify_for_reset(
     token: UUID,
-    user:PasswordVerify,
+    user: PasswordVerify,
     db: AsyncSession = Depends(get_db),
     cache_db: CacheDB = Depends(get_cache_db),
 ):
-    await auth_service.verify_for_reset(db, cache_db, token,user)
-    html_content = """
-    <html>
-        <head>
-            <title>IoT Dashboard | Success</title>
-        </head>
-        <body style="font-family: sans-serif; text-align: center; padding-top: 100px; background-color: #f4f7f6;">
-        </body>
-    </html>
-    """
-    return HTMLResponse(content=html_content)
+    return await auth_service.verify_for_reset(db, cache_db, token, user)

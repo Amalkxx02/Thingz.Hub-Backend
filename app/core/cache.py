@@ -2,7 +2,7 @@ from valkey.asyncio import Valkey
 from uuid import UUID
 from .config import settings
 
-client = Valkey.from_url(settings.VALKEY_URL)
+client = Valkey.from_url(settings.VALKEY_URL, decode_responses=True)
 
 
 class CacheDB:

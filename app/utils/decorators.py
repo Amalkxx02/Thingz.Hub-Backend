@@ -86,6 +86,9 @@ def handle_db_errors(func):
                 detail="Internal database service error.",
             )
 
+        except HTTPException:
+            raise
+
         except Exception as e:
             # Catch-all safety net for unexpected non-SQL python errors inside your CRUD
             if db:

@@ -62,9 +62,10 @@ async def get_device_by_api_key(db: AsyncSession, api_key: bytes):
 
 @handle_db_errors
 async def get_device_masked_key(db: AsyncSession, user_id: UUID):
-    return await db.scalar(
+    result = await db.execute(
         select(Device.key_hint, Device.is_revoked).where(Device.user_id == user_id)
     )
+    return result.first()
 
 
 # =====================================================================
@@ -96,7 +97,9 @@ async def revoke_device(db: AsyncSession, device_id: UUID, user_id: UUID):
         .where(Device.id == device_id, Device.user_id == user_id)
         .values(is_revoked=True, is_active=False)
     ).returning(Device.is_revoked)
-    return await db.scalar(stmt)
+    result = await db.scalar(stmt)
+    await db.commit()
+    return result
 
 
 
@@ -119,12 +122,14 @@ async def rotate_device_api_key(
         .returning(Device.id)
     )
 
-    return await db.scalar(stmt)
+    result = await db.scalar(stmt)
+    await db.commit()
+    return result
 
 
 @handle_db_errors
 async def toggle_device_state(db: AsyncSession, device_id: UUID, user_id: UUID):
-    return await db.scalar(
+    result = await db.scalar(
         update(Device)
         .where(
             Device.id == device_id,
@@ -134,6 +139,8 @@ async def toggle_device_state(db: AsyncSession, device_id: UUID, user_id: UUID):
         .values(is_active=~Device.is_active)
         .returning(Device.is_active)
     )
+    await db.commit()
+    return result
 
 
 # =====================================================================
@@ -143,7 +150,7 @@ async def toggle_device_state(db: AsyncSession, device_id: UUID, user_id: UUID):
 
 @handle_db_errors
 async def delete_device_by_id(db: AsyncSession, device_id: UUID, user_id: UUID):
-    return await db.scalar(
+    result = await db.scalar(
         delete(Device)
         .where(
             Device.id == device_id,
@@ -151,3 +158,5 @@ async def delete_device_by_id(db: AsyncSession, device_id: UUID, user_id: UUID):
         )
         .returning(Device.id)
     )
+    await db.commit()
+    return result

@@ -47,7 +47,9 @@ from app.utils import datetime_utils
 # =====================================================================
 
 
-async def sign_up(db: AsyncSession, cache_db: CacheDB, user: UserSignUp) -> str:
+async def sign_up(
+    db: AsyncSession, cache_db: CacheDB, user: UserSignUp
+) -> MessageResponse:
 
     email = user.email
     auth_data: Auth = await auth_crud.get_auth_by_email(db, email)
@@ -58,8 +60,9 @@ async def sign_up(db: AsyncSession, cache_db: CacheDB, user: UserSignUp) -> str:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Email already registered and verified. Please login.",
             )
-        elif not (
-            datetime_utils.add_time(auth_data.created_at, 1)
+        last_attempt = auth_data.updated_at or auth_data.created_at
+        if last_attempt and not (
+            datetime_utils.add_time(last_attempt, 1)
             < datetime_utils.get_current_utc_time()
         ):
             raise HTTPException(
@@ -89,7 +92,9 @@ async def sign_up(db: AsyncSession, cache_db: CacheDB, user: UserSignUp) -> str:
 
 
 async def verify_for_onboard(db: AsyncSession, cache_db: CacheDB, token: UUID):
-    email: str = await cache_db.get(token)
+    email = await cache_db.get(token)
+    if isinstance(email, bytes):
+        email = email.decode()
     if not email:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or Expired token"
@@ -137,7 +142,7 @@ async def refresh_token(db: AsyncSession, token: RefreshTokenResponse):
 
     access_token = token_service.generate_access_token(token.sub)
 
-    return TokenResponse(access_token)
+    return TokenResponse(access_token=access_token)
 
 
 async def sign_out(
@@ -168,7 +173,9 @@ async def password_reset(db: AsyncSession, cache_db: CacheDB, email: PasswordRes
 async def verify_for_reset(
     db: AsyncSession, cache_db: CacheDB, token: UUID, user: PasswordVerify
 ):
-    email: str = await cache_db.get(token)
+    email = await cache_db.get(token)
+    if isinstance(email, bytes):
+        email = email.decode()
     if not email:
         raise HTTPException(status_code=400, detail="Invalid or Expired token")
 

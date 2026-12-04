@@ -1,6 +1,6 @@
 from pydantic import EmailStr
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, delete, update
+from sqlalchemy import select, delete, update, func
 from sqlalchemy.dialects.postgresql import insert
 from uuid import UUID
 
@@ -37,7 +37,7 @@ async def upsert_auth(db: AsyncSession, payload: dict):
         index_elements=["email"],
         set_={
             "password": stmt.excluded.password,
-            "created_at": stmt.excluded.created_at,
+            "updated_at": func.now(),
         },
     ).returning(Auth)
 

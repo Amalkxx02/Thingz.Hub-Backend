@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect,Query
 from sqlalchemy import select, and_
 
-from app.core.jwt.dependency import verify_device_session, get_authenticated_user_id
+from app.api.dependencies import verify_device_session, get_authenticated_user_id
 from app.core.database import get_db
 from app.core.cache import CacheDB, get_cache_db
 from app.module.things.models import Thing

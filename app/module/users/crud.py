@@ -1,5 +1,5 @@
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, delete
+from sqlalchemy import select, delete, func
 from sqlalchemy.dialects.postgresql import insert
 from uuid import UUID
 
@@ -25,8 +25,8 @@ async def create_user(db: AsyncSession, payload: dict):
         index_elements=["user_id"],
         set_={
             "name": stmt.excluded.name,
-            "profile":stmt.excluded.profile,
-            "created_at": stmt.excluded.created_at,
+            "profile": stmt.excluded.profile,
+            "updated_at": func.now(),
         },
     ).returning(User)
 

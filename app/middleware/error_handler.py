@@ -1,6 +1,7 @@
 # Third-Party Imports
-from fastapi import Request, status, HTTPException
+from fastapi import Request, status
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 
 import logging
 
@@ -23,27 +24,28 @@ class ExceptionHelper(Exception):
 
 async def global_exception_handler(request: Request, exc: Exception):
     logging.error(f"Unhandled Error: {str(exc)}", exc_info=True)
-    raise HTTPException(
+    return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        detail="An unexpected error occurred.",
+        content={"detail": "An unexpected error occurred."},
     )
 
 
 async def custom_exception_handler(request: Request, exc: ExceptionHelper):
-    raise HTTPException(
+    return JSONResponse(
         status_code=exc.status_code,
-        detail=(exc.message),
+        content={"detail": exc.message},
     )
 
 
 async def custom_validation_error_handler(
     request: Request, exc: RequestValidationError
 ):
-    error = exc.errors()[0]
+    errors = exc.errors()
+    error = errors[0] if errors else {}
     logging.error(f"Validation error: {error}", exc_info=False)
-    raise HTTPException(
+    return JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-        detail=error.get("msg", "Invalid input"),
+        content={"detail": error.get("msg", "Invalid input")},
     )
 
 
