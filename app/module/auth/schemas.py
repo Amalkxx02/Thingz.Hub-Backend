@@ -21,6 +21,10 @@ class PasswordReset(BaseModel):
     email: Email
 
 
+class ResendVerification(BaseModel):
+    email: Email
+
+
 class PasswordVerify(BaseModel):
     password: StrongPassword
 

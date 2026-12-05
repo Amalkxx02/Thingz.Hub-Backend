@@ -2,7 +2,13 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, status
 from fastapi.responses import HTMLResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.module.auth.schemas import PasswordVerify, UserSignIn, UserSignUp, PasswordReset
+from app.module.auth.schemas import (
+    PasswordReset,
+    PasswordVerify,
+    ResendVerification,
+    UserSignIn,
+    UserSignUp,
+)
 from app.common.response import MessageResponse
 from app.api.dependencies import get_refresh_session
 from app.module.tokens.schemas import RefreshTokenResponse, TokenResponse
@@ -29,6 +35,19 @@ async def sign_up(
     cache_db: CacheDB = Depends(get_cache_db),
 ):
     return await auth_service.sign_up(db, cache_db, user)
+
+
+@router.post(
+    "/resend-verification",
+    status_code=status.HTTP_200_OK,
+    response_model=MessageResponse,
+)
+async def resend_verification(
+    payload: ResendVerification,
+    db: AsyncSession = Depends(get_db),
+    cache_db: CacheDB = Depends(get_cache_db),
+):
+    return await auth_service.resend_verification(db, cache_db, payload.email)
 
 
 @router.get(

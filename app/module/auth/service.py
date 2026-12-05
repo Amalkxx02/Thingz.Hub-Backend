@@ -1,9 +1,13 @@
+import html
+import logging
 from uuid import UUID, uuid4
 from fastapi import HTTPException, status
 from pydantic import EmailStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.cache import CacheDB
+from app.core.config import settings
+from app.core.mail import send_mail
 from app.core import security
 
 # cruds
@@ -27,6 +31,12 @@ from app.module.tokens.schemas import RefreshTokenResponse, TokenResponse
 # utils
 from app.module.users.schemas import UserModel
 from app.utils import datetime_utils
+
+logger = logging.getLogger(__name__)
+
+VERIFY_TOKEN_PREFIX = "email_verify:"
+RESET_TOKEN_PREFIX = "password_reset:"
+RESEND_COOLDOWN_PREFIX = "email_resend_cooldown:"
 
 # =====================================================================
 # 0. READ SERVICE (ID & EMAIL)
@@ -86,13 +96,40 @@ async def sign_up(
     
     await user_crud.create_user(db, user_model)
 
-    await _send_verification(cache_db, email)
+    await _send_verification(cache_db, email, user.name)
 
     return MessageResponse(message="Verification link sent to your email.")
 
 
+async def resend_verification(
+    db: AsyncSession, cache_db: CacheDB, email: EmailStr
+) -> MessageResponse:
+    auth_data: Auth = await auth_crud.get_auth_by_email(db, email)
+    if not auth_data or auth_data.verified:
+        return MessageResponse(
+            message="If the account exists and is unverified, a verification link has been sent."
+        )
+
+    cooldown_key = f"{RESEND_COOLDOWN_PREFIX}{email}"
+    if await cache_db.get(cooldown_key):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Please wait before requesting another verification email.",
+        )
+
+    user_data = await user_crud.get_user_by_id(db, auth_data.id)
+    name = user_data.name if user_data else "User"
+    await _send_verification(cache_db, email, name)
+    await cache_db.set(cooldown_key, "1", expire_seconds=60)
+
+    return MessageResponse(
+        message="If the account exists and is unverified, a verification link has been sent."
+    )
+
+
 async def verify_for_onboard(db: AsyncSession, cache_db: CacheDB, token: UUID):
-    email = await cache_db.get(token)
+    cache_key = f"{VERIFY_TOKEN_PREFIX}{token}"
+    email = await cache_db.get(cache_key)
     if isinstance(email, bytes):
         email = email.decode()
     if not email:
@@ -102,7 +139,7 @@ async def verify_for_onboard(db: AsyncSession, cache_db: CacheDB, token: UUID):
 
     await auth_crud.update_verify_by_email(db, email)
 
-    await cache_db.delete(token)
+    await cache_db.delete(cache_key)
 
     return MessageResponse(message="Email verified. Account created.")
 
@@ -162,18 +199,21 @@ async def sign_out(
 
 
 async def password_reset(db: AsyncSession, cache_db: CacheDB, email: PasswordReset):
-
-    if not await auth_crud.get_auth_by_email(db, email.email):
+    auth_user: Auth = await auth_crud.get_auth_by_email(db, email.email)
+    if not auth_user:
         return MessageResponse(message="Email Sent.")
 
-    await _send_password_reset(cache_db, email.email)
+    user_data = await user_crud.get_user_by_id(db, auth_user.id)
+    name = user_data.name if user_data else "User"
+    await _send_password_reset(cache_db, email.email, name)
     return MessageResponse(message="Email Sent.")
 
 
 async def verify_for_reset(
     db: AsyncSession, cache_db: CacheDB, token: UUID, user: PasswordVerify
 ):
-    email = await cache_db.get(token)
+    cache_key = f"{RESET_TOKEN_PREFIX}{token}"
+    email = await cache_db.get(cache_key)
     if isinstance(email, bytes):
         email = email.decode()
     if not email:
@@ -182,7 +222,11 @@ async def verify_for_reset(
     hashed_password: bytes = security.hash_password(user.password)
     await auth_crud.update_password_by_email(db, email, hashed_password)
 
-    await cache_db.delete(token)
+    auth_user = await auth_crud.get_auth_by_email(db, email)
+    if auth_user:
+        await token_crud.revoke_all_tokens(db, auth_user.id)
+
+    await cache_db.delete(cache_key)
 
     return MessageResponse(message="Email verified. Password Updated.")
 
@@ -192,18 +236,104 @@ async def verify_for_reset(
 # =====================================================================
 
 
-async def _create_and_cache_token(cache_db: CacheDB, email: EmailStr, endpoint: str):
+def _build_auth_email_html(
+    title: str, name: str, body_text: str, button_label: str, link: str, ttl_minutes: int
+) -> str:
+    safe_name = html.escape(name)
+    safe_title = html.escape(title)
+    safe_body = html.escape(body_text)
+    safe_label = html.escape(button_label)
+    safe_link = html.escape(link, quote=True)
+    return f"""
+    <html>
+        <body style="font-family: Arial, sans-serif; background-color: #f4f7f6; padding: 32px;">
+            <div style="max-width: 520px; margin: auto; background: #ffffff; padding: 32px; border-radius: 12px;">
+                <h2 style="color: #2c3e50; margin-top: 0;">{safe_title}</h2>
+                <p style="color: #34495e;">Hi {safe_name},</p>
+                <p style="color: #555555;">{safe_body}</p>
+                <p style="margin: 28px 0;">
+                    <a href="{safe_link}" style="background-color: #27ae60; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold;">{safe_label}</a>
+                </p>
+                <p style="color: #7f8c8d; font-size: 13px;">This link expires in {ttl_minutes} minutes. If the button does not work, copy this URL into your browser:</p>
+                <p style="color: #7f8c8d; font-size: 12px; word-break: break-all;">{safe_link}</p>
+            </div>
+        </body>
+    </html>
+    """
+
+
+async def _create_cache_and_send_email(
+    cache_db: CacheDB,
+    email: EmailStr,
+    name: str,
+    prefix: str,
+    link_builder,
+    subject: str,
+    title: str,
+    body_text: str,
+    button_label: str,
+) -> None:
     token = uuid4()
+    cache_key = f"{prefix}{token}"
+    ttl = settings.EMAIL_TOKEN_TTL
+    await cache_db.set(cache_key, str(email), ttl)
 
-    await cache_db.set(token, email, 600)
+    link = link_builder(token)
+    html_content = _build_auth_email_html(
+        title=title,
+        name=name,
+        body_text=body_text,
+        button_label=button_label,
+        link=link,
+        ttl_minutes=max(1, ttl // 60),
+    )
 
-    link = f"http://127.0.0.1:8000/api/v1/auths/{endpoint}?token={token}"
-    print(link)
+    sent = await send_mail(
+        subject=subject,
+        html_content=html_content,
+        email=email,
+        name=name,
+    )
+    if not sent:
+        if settings.DEBUG:
+            logger.warning("Email delivery failed in DEBUG mode; auth link: %s", link)
+            return
+        await cache_db.delete(cache_key)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Failed to send email. Please try again later.",
+        )
 
 
-async def _send_verification(cache_db: CacheDB, email: EmailStr):
-    await _create_and_cache_token(cache_db, email, "verify")
+async def _send_verification(cache_db: CacheDB, email: EmailStr, name: str = "User"):
+    base_url = settings.APP_BASE_URL.rstrip("/")
+    await _create_cache_and_send_email(
+        cache_db=cache_db,
+        email=email,
+        name=name,
+        prefix=VERIFY_TOKEN_PREFIX,
+        link_builder=lambda token: f"{base_url}{settings.API_V1_STR}/auths/verify?token={token}",
+        subject="Verify your ThingzHub email",
+        title="Verify Your Email",
+        body_text="Welcome to ThingzHub! Please verify your email address to activate your account.",
+        button_label="Verify Email",
+    )
 
 
-async def _send_password_reset(cache_db: CacheDB, email: EmailStr):
-    await _create_and_cache_token(cache_db, email, "reset")
+async def _send_password_reset(cache_db: CacheDB, email: EmailStr, name: str = "User"):
+    if settings.FRONTEND_URL:
+        base_reset = f"{settings.FRONTEND_URL.rstrip('/')}/reset-password"
+    else:
+        base_reset = f"{settings.APP_BASE_URL.rstrip('/')}{settings.API_V1_STR}/auths/reset"
+
+    await _create_cache_and_send_email(
+        cache_db=cache_db,
+        email=email,
+        name=name,
+        prefix=RESET_TOKEN_PREFIX,
+        link_builder=lambda token: f"{base_reset}?token={token}",
+        subject="Reset your ThingzHub password",
+        title="Password Reset Request",
+        body_text="We received a request to reset your ThingzHub password. Click the button below to choose a new password.",
+        button_label="Reset Password",
+    )

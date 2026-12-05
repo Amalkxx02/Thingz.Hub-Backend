@@ -28,6 +28,8 @@ class Settings(BaseSettings):
 
     # --- Server Configuration ---
     DEBUG: bool
+    APP_BASE_URL: str = "http://127.0.0.1:8000"
+    FRONTEND_URL: str | None = None
 
     # --- Database Configuration ---
     DATABASE_URL: str
@@ -39,6 +41,7 @@ class Settings(BaseSettings):
     EMAIL_API_KEY: str
     EMAIL_FROM_ADDRESS: str
     EMAIL_FROM_NAME: str = "ThingzHub"
+    EMAIL_TOKEN_TTL: int = 600
 
     # --- CORS Configuration ---
     CORS_ORIGINS: list[str]
