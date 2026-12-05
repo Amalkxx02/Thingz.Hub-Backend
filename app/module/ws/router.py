@@ -1,4 +1,5 @@
 import json
+import math
 from typing import Any
 from uuid import UUID
 
@@ -10,22 +11,53 @@ from app.core.database import get_session_maker
 from app.core.ws_manager import ws_manager
 from app.module.devices import crud as device_crud
 from app.module.things import crud as thing_crud
-from app.module.things.schemas import ThingType
+from app.module.things.schemas import DataType, ThingType
 
 router = APIRouter()
 
 
+def _is_finite_number(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _is_valid_value_for_data_type(data_type: int, value: Any) -> bool:
+    if data_type == DataType.INT:
+        return isinstance(value, int) and not isinstance(value, bool)
+    if data_type == DataType.FLOAT:
+        return _is_finite_number(value)
+    if data_type == DataType.BOOL:
+        return isinstance(value, bool)
+    if data_type == DataType.VECTOR3:
+        if isinstance(value, (list, tuple)) and len(value) == 3:
+            return all(_is_finite_number(v) for v in value)
+        if isinstance(value, dict) and set(value.keys()) == {"x", "y", "z"}:
+            return all(_is_finite_number(value[k]) for k in ("x", "y", "z"))
+        return False
+    if data_type == DataType.STRING:
+        return isinstance(value, str)
+    if data_type == DataType.DICT:
+        return isinstance(value, dict)
+    return False
+
+
 async def _load_device_thing_map(
     session_maker: async_sessionmaker[AsyncSession], device_id: UUID
-) -> tuple[dict[tuple[str, str], tuple[UUID, bool]], dict[str, tuple[UUID, bool]]]:
+) -> tuple[
+    dict[tuple[str, str], tuple[UUID, bool, int]],
+    dict[str, tuple[UUID, bool, int]],
+]:
     async with session_maker() as db:
         things = await thing_crud.get_things_by_device_id_raw(db, device_id)
 
-    by_slug: dict[tuple[str, str], tuple[UUID, bool]] = {}
-    by_id: dict[str, tuple[UUID, bool]] = {}
+    by_slug: dict[tuple[str, str], tuple[UUID, bool, int]] = {}
+    by_id: dict[str, tuple[UUID, bool, int]] = {}
     for item in things or []:
         hw_addr = item.hardware_address or "0"
-        entry = (item.id, bool(item.is_active))
+        entry = (item.id, bool(item.is_active), int(item.data_type))
         by_slug[(item.slug, hw_addr)] = entry
         by_id[str(item.id)] = entry
     return by_slug, by_id
@@ -151,6 +183,16 @@ async def data_handle_client(
                 )
                 continue
 
+            if not _is_valid_value_for_data_type(thing.data_type, payload["value"]):
+                await ws.send_json(
+                    {
+                        "event": "error",
+                        "detail": f"Invalid value for data_type {thing.data_type}",
+                        "thing_id": str(thing_id),
+                    }
+                )
+                continue
+
             delivered = await ws_manager.send_to_device(
                 device.id,
                 {
@@ -228,6 +270,7 @@ async def data_handle_device(
                 continue
 
             outbound_data: dict[str, Any] = {}
+            invalid_keys: list[str] = []
             refreshed = False
 
             for key, hw_addr, value in readings:
@@ -242,11 +285,24 @@ async def data_handle_device(
                 if entry is None:
                     continue
 
-                thing_uuid, is_active = entry
+                thing_uuid, is_active, data_type = entry
                 if not is_active:
                     continue
 
+                if not _is_valid_value_for_data_type(data_type, value):
+                    invalid_keys.append(key)
+                    continue
+
                 outbound_data[str(thing_uuid)] = value
+
+            if invalid_keys:
+                await ws.send_json(
+                    {
+                        "event": "error",
+                        "detail": "Invalid value type for registered thing(s)",
+                        "keys": invalid_keys,
+                    }
+                )
 
             if outbound_data:
                 await ws_manager.send_to_user(

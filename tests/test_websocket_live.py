@@ -201,3 +201,141 @@ def test_live_telemetry_and_commands_relay_and_revocation_disconnect(
                 "device_id": str(device_id),
                 "online": False,
             }
+
+
+def test_websocket_validates_all_data_types_including_string_and_dict(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, fake_cache
+) -> None:
+    user_id = uuid4()
+    device_id = uuid4()
+    int_id = uuid4()
+    vec_id = uuid4()
+    str_id = uuid4()
+    dict_id = uuid4()
+    hybrid_dict_id = uuid4()
+
+    access_token = token_service.generate_access_token(user_id)
+    fake_cache.store[str(device_id)] = "edge-session-token"
+
+    device_obj = SimpleNamespace(
+        id=device_id, user_id=user_id, is_revoked=False, is_active=True
+    )
+    things = [
+        SimpleNamespace(
+            id=int_id,
+            device_id=device_id,
+            slug="count",
+            hardware_address="0",
+            thing_type=ThingType.SENSOR,
+            data_type=DataType.INT,
+            is_active=True,
+        ),
+        SimpleNamespace(
+            id=vec_id,
+            device_id=device_id,
+            slug="accel",
+            hardware_address="0",
+            thing_type=ThingType.SENSOR,
+            data_type=DataType.VECTOR3,
+            is_active=True,
+        ),
+        SimpleNamespace(
+            id=str_id,
+            device_id=device_id,
+            slug="status_text",
+            hardware_address="0",
+            thing_type=ThingType.SENSOR,
+            data_type=DataType.STRING,
+            is_active=True,
+        ),
+        SimpleNamespace(
+            id=dict_id,
+            device_id=device_id,
+            slug="gps",
+            hardware_address="0",
+            thing_type=ThingType.SENSOR,
+            data_type=DataType.DICT,
+            is_active=True,
+        ),
+        SimpleNamespace(
+            id=hybrid_dict_id,
+            device_id=device_id,
+            slug="rgb_led",
+            hardware_address="0",
+            thing_type=ThingType.HYBRID,
+            data_type=DataType.DICT,
+            is_active=True,
+        ),
+    ]
+
+    monkeypatch.setattr(
+        device_crud, "get_only_by_device_id", AsyncMock(return_value=device_obj)
+    )
+    monkeypatch.setattr(
+        thing_crud, "get_things_by_device_id_raw", AsyncMock(return_value=things)
+    )
+
+    async def fake_get_thing_with_device(db, thing_id, owner_id):
+        if owner_id == user_id and thing_id == hybrid_dict_id:
+            return (things[-1], device_obj)
+        return None
+
+    monkeypatch.setattr(
+        thing_crud, "get_thing_with_device", fake_get_thing_with_device
+    )
+
+    with client.websocket_connect(
+        f"/api/v1/websocket/client?token={access_token}"
+    ) as client_ws:
+        assert client_ws.receive_json()["event"] == "connected"
+
+        with client.websocket_connect(
+            "/api/v1/websocket/device",
+            headers={
+                "x-device-id": str(device_id),
+                "x-device-token": "edge-session-token",
+            },
+        ) as device_ws:
+            assert client_ws.receive_json()["online"] is True
+
+            # Valid INT, VECTOR3, STRING, DICT telemetry
+            device_ws.send_json(
+                {
+                    "count": 42,
+                    "accel": [0.1, -0.2, 9.81],
+                    "status_text": "OK",
+                    "gps": {"lat": 10.0, "lng": 76.2},
+                }
+            )
+            msg = client_ws.receive_json()
+            assert msg == {
+                "event": "telemetry",
+                "device_id": str(device_id),
+                "data": {
+                    str(int_id): 42,
+                    str(vec_id): [0.1, -0.2, 9.81],
+                    str(str_id): "OK",
+                    str(dict_id): {"lat": 10.0, "lng": 76.2},
+                },
+            }
+
+            # Invalid value type from edge returns error event to device and is not relayed
+            device_ws.send_json({"count": True, "status_text": 123})
+            err = device_ws.receive_json()
+            assert err["event"] == "error"
+            assert set(err["keys"]) == {"count", "status_text"}
+
+            # Client command with wrong type (string instead of dict) is rejected
+            client_ws.send_json({"thing_id": str(hybrid_dict_id), "value": "red"})
+            cmd_err = client_ws.receive_json()
+            assert cmd_err["event"] == "error"
+            assert "Invalid value for data_type" in cmd_err["detail"]
+
+            # Client command with valid dict succeeds
+            client_ws.send_json(
+                {"thing_id": str(hybrid_dict_id), "value": {"r": 255, "g": 0, "b": 0}}
+            )
+            cmd = device_ws.receive_json()
+            assert cmd["value"] == {"r": 255, "g": 0, "b": 0}
+            assert cmd["data_type"] == DataType.DICT
+            assert client_ws.receive_json()["event"] == "command_ack"

@@ -25,7 +25,7 @@ def test_root_and_health(client: TestClient) -> None:
 
 
 def test_auxiliary_modules_import_cleanly() -> None:
-    import app.api.v1.routes.data_handle  # noqa: F401
+    import app.module.ws.router  # noqa: F401
     import app.module.room.schemas  # noqa: F401
 
 

@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.core import security
 from app.module.auth import crud as auth_crud
-from app.module.auth import services as auth_services
+from app.module.auth import service as auth_services
 from app.module.tokens import crud as token_crud
 from app.module.tokens import service as token_service
 from app.module.users import crud as user_crud

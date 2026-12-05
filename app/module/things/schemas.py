@@ -13,6 +13,8 @@ class DataType(IntEnum):
     FLOAT = 1
     BOOL = 2
     VECTOR3 = 3
+    STRING = 4
+    DICT = 5
 
 class ThingType(IntEnum):
     SENSOR = 0

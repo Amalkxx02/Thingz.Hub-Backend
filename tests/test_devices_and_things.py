@@ -354,7 +354,7 @@ def test_things_endpoints_and_device_session_auth(
     )
     assert unauth_res.status_code == 401
 
-    # Valid device token succeeds
+    # Valid device token succeeds (including STRING and DICT data types)
     ok_res = client.post(
         "/api/v1/things",
         json=[
@@ -363,7 +363,19 @@ def test_things_endpoints_and_device_session_auth(
                 "hardware_address": "0",
                 "data_type": 1,
                 "thing_type": 0,
-            }
+            },
+            {
+                "slug": "rfid_uid",
+                "hardware_address": "0",
+                "data_type": 4,
+                "thing_type": 0,
+            },
+            {
+                "slug": "gps",
+                "hardware_address": "0",
+                "data_type": 5,
+                "thing_type": 0,
+            },
         ],
         headers={
             "x-device-id": str(device_id),

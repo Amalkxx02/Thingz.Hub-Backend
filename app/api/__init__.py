@@ -5,7 +5,7 @@ from app.module.users.router import router as user_router
 from app.module.devices.router import router as device_router
 from app.module.devices.hardware_router import router as edge_router
 from app.module.things.router import router as thing_router
-from app.api.v1.routes.data_handle import router as ws_router
+from app.module.ws.router import router as ws_router
 
 api_router = APIRouter()
 

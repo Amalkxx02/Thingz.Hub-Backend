@@ -6,7 +6,7 @@ from app.module.auth.schemas import PasswordVerify, UserSignIn, UserSignUp, Pass
 from app.common.response import MessageResponse
 from app.api.dependencies import get_refresh_session
 from app.module.tokens.schemas import RefreshTokenResponse, TokenResponse
-from app.module.auth import services as auth_service
+from app.module.auth import service as auth_service
 from app.core.database import get_db
 from app.core.cache import CacheDB, get_cache_db
 
