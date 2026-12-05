@@ -14,7 +14,7 @@ class UserSignIn(BaseModel):
 
 class UserSignUp(UserSignIn):
     name: str
-    profile: HttpUrl
+    profile: HttpUrl | None = None
 
 
 class PasswordReset(BaseModel):
