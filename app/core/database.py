@@ -24,6 +24,10 @@ async def get_db():
     finally:
         await db.close()
 
+
+def get_session_maker() -> async_sessionmaker[AsyncSession]:
+    return async_session_local
+
 Base = declarative_base()
 
 

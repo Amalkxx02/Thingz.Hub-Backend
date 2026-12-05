@@ -103,15 +103,19 @@ def test_client_device_lifecycle(
     assert del_res.status_code == 200
 
 
-def test_edge_device_verify_checks_device_id_match_and_sets_registered(
+def test_edge_device_verify_checks_device_id_type_rate_limit_and_ttl(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, fake_cache
 ) -> None:
+    from app.core.config import settings
+
     real_device_id = uuid4()
     other_device_id = uuid4()
     api_key = security.generate_api_key()
 
     monkeypatch.setattr(
-        device_crud, "get_device_by_api_key", AsyncMock(return_value=real_device_id)
+        device_crud,
+        "get_device_auth_by_api_key",
+        AsyncMock(return_value=SimpleNamespace(id=real_device_id, type=0)),
     )
     update_mock = AsyncMock()
     monkeypatch.setattr(device_crud, "update_device", update_mock)
@@ -132,7 +136,22 @@ def test_edge_device_verify_checks_device_id_match_and_sets_registered(
     assert bad_res.json() == {"session_token": None, "verified": False}
     update_mock.assert_not_awaited()
 
-    # Matching device ID succeeds and marks is_registered=True
+    # Mismatched device type must return verified=False
+    bad_type_res = client.post(
+        "/api/v1/devices/edge/auth/verify",
+        json={
+            "id": str(real_device_id),
+            "key": api_key,
+            "type": 1,
+            "mac_address": "00:1A:2B:3C:4D:5E",
+            "firmware": "1.0.0",
+            "ip_address": "192.168.1.10",
+        },
+    )
+    assert bad_type_res.status_code == 200
+    assert bad_type_res.json() == {"session_token": None, "verified": False}
+
+    # Matching device ID and type succeeds with 256-bit token and TTL
     ok_res = client.post(
         "/api/v1/devices/edge/auth/verify",
         json={
@@ -147,11 +166,123 @@ def test_edge_device_verify_checks_device_id_match_and_sets_registered(
     assert ok_res.status_code == 200
     body = ok_res.json()
     assert body["verified"] is True
-    assert body["session_token"]
+    assert len(body["session_token"]) >= 32
     assert fake_cache.store[str(real_device_id)] == body["session_token"]
+    assert fake_cache.ttls[str(real_device_id)] == settings.DEVICE_SESSION_TTL
     _, update_payload, updated_id = update_mock.call_args.args
     assert updated_id == real_device_id
     assert update_payload["is_registered"] is True
+
+    # Rate limiting kicks in after DEVICE_AUTH_MAX_ATTEMPTS
+    rate_device_id = uuid4()
+    monkeypatch.setattr(settings, "DEVICE_AUTH_MAX_ATTEMPTS", 1)
+    first_fail = client.post(
+        "/api/v1/devices/edge/auth/verify",
+        json={
+            "id": str(rate_device_id),
+            "key": api_key,
+            "type": 0,
+            "mac_address": "00:1A:2B:3C:4D:5E",
+            "firmware": "1.0.0",
+            "ip_address": "192.168.1.10",
+        },
+    )
+    assert first_fail.status_code == 200
+    rate_limited = client.post(
+        "/api/v1/devices/edge/auth/verify",
+        json={
+            "id": str(rate_device_id),
+            "key": api_key,
+            "type": 0,
+            "mac_address": "00:1A:2B:3C:4D:5E",
+            "firmware": "1.0.0",
+            "ip_address": "192.168.1.10",
+        },
+    )
+    assert rate_limited.status_code == 429
+
+
+def test_device_revocation_rotation_toggle_delete_evict_cache(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, fake_cache
+) -> None:
+    user_id = uuid4()
+    device_id = uuid4()
+    other_device_id = uuid4()
+    headers = {"Authorization": f"Bearer {token_service.generate_access_token(user_id)}"}
+
+    # Rotate key evicts session
+    fake_cache.store[str(device_id)] = "tok-1"
+    monkeypatch.setattr(
+        device_crud, "rotate_device_api_key", AsyncMock(return_value=device_id)
+    )
+    assert (
+        client.patch(
+            f"/api/v1/devices/client/{device_id}/rotate-key", headers=headers
+        ).status_code
+        == 200
+    )
+    assert str(device_id) not in fake_cache.store
+
+    # Toggle to inactive evicts session
+    fake_cache.store[str(device_id)] = "tok-2"
+    monkeypatch.setattr(
+        device_crud, "toggle_device_state", AsyncMock(return_value=False)
+    )
+    assert (
+        client.patch(
+            f"/api/v1/devices/client/{device_id}/status", headers=headers
+        ).status_code
+        == 200
+    )
+    assert str(device_id) not in fake_cache.store
+
+    # Revoke single evicts session
+    fake_cache.store[str(device_id)] = "tok-3"
+    monkeypatch.setattr(device_crud, "revoke_device", AsyncMock(return_value=True))
+    assert (
+        client.patch(
+            f"/api/v1/devices/client/{device_id}/revoke", headers=headers
+        ).status_code
+        == 200
+    )
+    assert str(device_id) not in fake_cache.store
+
+    # Revoke-all evicts all user device sessions
+    fake_cache.store[str(device_id)] = "tok-4"
+    fake_cache.store[str(other_device_id)] = "tok-5"
+    monkeypatch.setattr(
+        device_crud,
+        "revoke_all_device",
+        AsyncMock(return_value=[device_id, other_device_id]),
+    )
+    assert (
+        client.patch("/api/v1/devices/client/revoke-all", headers=headers).status_code
+        == 200
+    )
+    assert str(device_id) not in fake_cache.store
+    assert str(other_device_id) not in fake_cache.store
+
+    # Delete evicts session
+    fake_cache.store[str(device_id)] = "tok-6"
+    monkeypatch.setattr(
+        device_crud, "delete_device_by_id", AsyncMock(return_value=device_id)
+    )
+    assert (
+        client.delete(f"/api/v1/devices/client/{device_id}", headers=headers).status_code
+        == 200
+    )
+    assert str(device_id) not in fake_cache.store
+
+
+def test_pepper_changes_fingerprint(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "DEVICE_KEY_PEPPER", None)
+    plain_fp = security.get_fingerprint("thz_sample")
+
+    monkeypatch.setattr(settings, "DEVICE_KEY_PEPPER", "super-secret-pepper")
+    peppered_fp = security.get_fingerprint("thz_sample")
+    assert peppered_fp != plain_fp
 
 
 @pytest.mark.asyncio

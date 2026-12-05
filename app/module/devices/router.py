@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 # Database & Core
 from app.api.dependencies import get_authenticated_user_id
 from app.common.schemas import PaginationParams
+from app.core.cache import CacheDB, get_cache_db
 from app.core.database import get_db
 
 # Schemas
@@ -58,10 +59,11 @@ async def list_registered_devices(
 )
 async def emergency_fleet_cutoff(
     db: AsyncSession = Depends(get_db),
+    cache: CacheDB = Depends(get_cache_db),
     user_id: UUID = Depends(get_authenticated_user_id),
 ):
     """Emergency action: Instantly revokes API keys for all owned devices."""
-    return await device_service.revoke_key(db, user_id)
+    return await device_service.revoke_key(db, user_id, cache=cache)
 
 
 # =====================================================================
@@ -89,10 +91,11 @@ async def get_device_details(
 async def toggle_device_power_switch(
     device_id: UUID,
     db: AsyncSession = Depends(get_db),
+    cache: CacheDB = Depends(get_cache_db),
     user_id: UUID = Depends(get_authenticated_user_id),
 ):
     """Flips the active/inactive software kill-switch on a single unit."""
-    return await device_service.toggle_device_by_id(db, device_id, user_id)
+    return await device_service.toggle_device_by_id(db, device_id, user_id, cache=cache)
 
 
 @router.patch(
@@ -103,10 +106,11 @@ async def toggle_device_power_switch(
 async def rotate_device_secret(
     device_id: UUID,
     db: AsyncSession = Depends(get_db),
+    cache: CacheDB = Depends(get_cache_db),
     user_id: UUID = Depends(get_authenticated_user_id),
 ):
     """Issues a fresh hardware API key, immediately invalidating the old one."""
-    return await device_service.rotate_key_by_id(db, device_id, user_id)
+    return await device_service.rotate_key_by_id(db, device_id, user_id, cache=cache)
 
 
 @router.patch(
@@ -117,10 +121,11 @@ async def rotate_device_secret(
 async def revoke_single_device_access(
     device_id: UUID,
     db: AsyncSession = Depends(get_db),
+    cache: CacheDB = Depends(get_cache_db),
     user_id: UUID = Depends(get_authenticated_user_id),
 ):
     """Revokes a single unit's API key without deleting its dashboard history."""
-    return await device_service.revoke_key(db, user_id, device_id)
+    return await device_service.revoke_key(db, user_id, device_id, cache=cache)
 
 
 @router.delete(
@@ -129,7 +134,8 @@ async def revoke_single_device_access(
 async def decommission_device(
     device_id: UUID,
     db: AsyncSession = Depends(get_db),
+    cache: CacheDB = Depends(get_cache_db),
     user_id: UUID = Depends(get_authenticated_user_id),
 ):
     """Permanently deletes a device and purges its mappings from the system."""
-    return await device_service.delete_device_by_id(db, device_id, user_id)
+    return await device_service.delete_device_by_id(db, device_id, user_id, cache=cache)

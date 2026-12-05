@@ -27,7 +27,8 @@ os.environ.setdefault("CORS_ORIGINS", '["http://localhost:3000"]')
 
 import main  # noqa: E402
 from app.core.cache import get_cache_db  # noqa: E402
-from app.core.database import get_db  # noqa: E402
+from app.core.database import get_db, get_session_maker  # noqa: E402
+from app.core.ws_manager import ws_manager  # noqa: E402
 
 
 class InMemoryCacheDB:
@@ -35,17 +36,27 @@ class InMemoryCacheDB:
 
     def __init__(self) -> None:
         self.store: dict[str, str | bytes] = {}
+        self.ttls: dict[str, int | None] = {}
+        self.counters: dict[str, int] = {}
 
-    async def get(self, id: UUID) -> str | bytes | None:
+    async def get(self, id: UUID | str) -> str | bytes | None:
         return self.store.get(str(id))
 
     async def set(
-        self, id: UUID, value: str | dict, expire_seconds: int | None = None
+        self, id: UUID | str, value: str | dict, expire_seconds: int | None = None
     ) -> None:
         self.store[str(id)] = str(value)
+        self.ttls[str(id)] = expire_seconds
 
-    async def delete(self, id: UUID) -> None:
+    async def delete(self, id: UUID | str) -> None:
         self.store.pop(str(id), None)
+        self.ttls.pop(str(id), None)
+        self.counters.pop(str(id), None)
+
+    async def incr_with_ttl(self, key: str, ttl_seconds: int) -> int:
+        self.counters[key] = self.counters.get(key, 0) + 1
+        self.ttls[key] = ttl_seconds
+        return self.counters[key]
 
 
 @pytest.fixture()
@@ -63,12 +74,28 @@ def fake_db() -> AsyncMock:
 
 
 @pytest.fixture()
+def fake_session_maker(fake_db: AsyncMock):
+    class FakeSessionContext:
+        async def __aenter__(self):
+            return fake_db
+
+        async def __aexit__(self, *args):
+            return False
+
+    return lambda: FakeSessionContext()
+
+
+@pytest.fixture()
 def client(
     monkeypatch: pytest.MonkeyPatch,
     fake_db: AsyncMock,
     fake_cache: InMemoryCacheDB,
+    fake_session_maker,
 ) -> TestClient:
     monkeypatch.setattr(main, "init_db", AsyncMock())
+    ws_manager.connected_clients.clear()
+    ws_manager.connected_devices.clear()
+    ws_manager.device_owners.clear()
 
     async def override_get_db() -> AsyncGenerator[AsyncMock, None]:
         yield fake_db
@@ -76,10 +103,17 @@ def client(
     def override_get_cache_db() -> InMemoryCacheDB:
         return fake_cache
 
+    def override_get_session_maker():
+        return fake_session_maker
+
     main.app.dependency_overrides[get_db] = override_get_db
     main.app.dependency_overrides[get_cache_db] = override_get_cache_db
+    main.app.dependency_overrides[get_session_maker] = override_get_session_maker
 
     with TestClient(main.app) as test_client:
         yield test_client
 
+    ws_manager.connected_clients.clear()
+    ws_manager.connected_devices.clear()
+    ws_manager.device_owners.clear()
     main.app.dependency_overrides.clear()

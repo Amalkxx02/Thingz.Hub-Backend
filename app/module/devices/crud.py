@@ -61,6 +61,17 @@ async def get_device_by_api_key(db: AsyncSession, api_key: bytes):
 
 
 @handle_db_errors
+async def get_device_auth_by_api_key(db: AsyncSession, api_key: bytes):
+    result = await db.execute(
+        select(Device.id, Device.type).where(
+            Device.hashed_key == api_key,
+            Device.is_revoked == False,
+        )
+    )
+    return result.first()
+
+
+@handle_db_errors
 async def get_device_masked_key(db: AsyncSession, user_id: UUID):
     result = await db.execute(
         select(Device.key_hint, Device.is_revoked).where(Device.user_id == user_id)
@@ -105,10 +116,17 @@ async def revoke_device(db: AsyncSession, device_id: UUID, user_id: UUID):
 
 @handle_db_errors
 async def revoke_all_device(db: AsyncSession, user_id: UUID):
-    stmt = update(Device).where(Device.user_id == user_id).values(is_revoked=True)
+    stmt = (
+        update(Device)
+        .where(Device.user_id == user_id)
+        .values(is_revoked=True, is_active=False)
+        .returning(Device.id)
+    )
 
-    await db.execute(stmt)
+    result = await db.scalars(stmt)
+    device_ids = list(result.all())
     await db.commit()
+    return device_ids
 
 
 @handle_db_errors

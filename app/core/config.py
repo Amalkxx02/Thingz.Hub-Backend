@@ -21,6 +21,10 @@ class Settings(BaseSettings):
 
     # --- API_KEY_PREFIX ---
     PREFIX: str
+    DEVICE_KEY_PEPPER: str | None = None
+    DEVICE_SESSION_TTL: int = 86400
+    DEVICE_AUTH_MAX_ATTEMPTS: int = 10
+    DEVICE_AUTH_WINDOW_SECONDS: int = 60
 
     # --- Server Configuration ---
     DEBUG: bool

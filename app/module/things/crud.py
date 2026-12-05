@@ -99,6 +99,22 @@ async def toggle_active(db: AsyncSession, thing_id: UUID, user_id: UUID):
 
 
 @handle_db_errors
+async def get_things_by_device_id_raw(db: AsyncSession, device_id: UUID):
+    result = await db.execute(select(Thing).where(Thing.device_id == device_id))
+    return result.scalars().all()
+
+
+@handle_db_errors
+async def get_thing_with_device(db: AsyncSession, thing_id: UUID, user_id: UUID):
+    result = await db.execute(
+        select(Thing, Device)
+        .join(Device, Thing.device_id == Device.id)
+        .where(Thing.id == thing_id, Device.user_id == user_id)
+    )
+    return result.first()
+
+
+@handle_db_errors
 async def delete_by_id(db: AsyncSession, thing_id: UUID, user_id: UUID):
     stmt = delete(Thing).where(
         Thing.id == thing_id,

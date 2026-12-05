@@ -1,7 +1,8 @@
+import hashlib
+import hmac
 import secrets
 import string
 import bcrypt
-import hashlib
 from jose import jwt
 
 from app.core.config import settings
@@ -14,6 +15,11 @@ def generate_api_key():
     alphabet = string.ascii_letters + string.digits
     entropy = "".join(secrets.choice(alphabet) for _ in range(32))
     return f"{settings.PREFIX}_{entropy}"
+
+
+def generate_session_token() -> str:
+    """Generate a high-entropy URL-safe session token for edge devices."""
+    return secrets.token_urlsafe(32)
 
 
 def mask_value(value: str):
@@ -31,6 +37,16 @@ def verify_password(plain_pwd: str, hashed_pwd: bytes) -> bool:
 
 
 def get_fingerprint(value: str) -> bytes:
+    if settings.DEVICE_KEY_PEPPER:
+        return (
+            hmac.new(
+                settings.DEVICE_KEY_PEPPER.encode(),
+                value.encode(),
+                hashlib.sha256,
+            )
+            .hexdigest()
+            .encode()
+        )
     return hashlib.sha256(value.encode()).hexdigest().encode()
 
 

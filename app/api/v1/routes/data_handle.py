@@ -1,87 +1,271 @@
-from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect,Query
-from sqlalchemy import select, and_
-
-from app.api.dependencies import verify_device_session, get_authenticated_user_id
-from app.core.database import get_db
-from app.core.cache import CacheDB, get_cache_db
-from app.module.things.models import Thing
-from sqlalchemy.ext.asyncio import AsyncSession
+import json
+from typing import Any
 from uuid import UUID
+
+from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect, WebSocketException, status
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.api.dependencies import get_ws_authenticated_user_id, verify_ws_device_session
+from app.core.database import get_session_maker
+from app.core.ws_manager import ws_manager
+from app.module.devices import crud as device_crud
+from app.module.things import crud as thing_crud
+from app.module.things.schemas import ThingType
 
 router = APIRouter()
 
-connected_client: dict[UUID, WebSocket] = {}
-connected_devices: dict[UUID, WebSocket] = {}
-thing: dict[str, int] = {}
+
+async def _load_device_thing_map(
+    session_maker: async_sessionmaker[AsyncSession], device_id: UUID
+) -> tuple[dict[tuple[str, str], tuple[UUID, bool]], dict[str, tuple[UUID, bool]]]:
+    async with session_maker() as db:
+        things = await thing_crud.get_things_by_device_id_raw(db, device_id)
+
+    by_slug: dict[tuple[str, str], tuple[UUID, bool]] = {}
+    by_id: dict[str, tuple[UUID, bool]] = {}
+    for item in things or []:
+        hw_addr = item.hardware_address or "0"
+        entry = (item.id, bool(item.is_active))
+        by_slug[(item.slug, hw_addr)] = entry
+        by_id[str(item.id)] = entry
+    return by_slug, by_id
+
+
+def _extract_readings(payload: dict[str, Any]) -> list[tuple[str, str, Any]]:
+    """Normalize supported telemetry payload shapes into (key, hw_address, value) tuples."""
+    if isinstance(payload.get("readings"), list):
+        extracted: list[tuple[str, str, Any]] = []
+        for entry in payload["readings"]:
+            if not isinstance(entry, dict) or "value" not in entry:
+                continue
+            key = entry.get("thing_id") or entry.get("slug")
+            if not key:
+                continue
+            hw_addr = str(entry.get("hardware_address") or "0")
+            extracted.append((str(key), hw_addr, entry["value"]))
+        return extracted
+
+    if isinstance(payload.get("data"), dict):
+        hw_addr = str(payload.get("hardware_address") or "0")
+        return [(str(k), hw_addr, v) for k, v in payload["data"].items()]
+
+    ignored_keys = {"event", "type", "hardware_address"}
+    return [
+        (str(k), str(payload.get("hardware_address") or "0"), v)
+        for k, v in payload.items()
+        if k not in ignored_keys
+    ]
 
 
 @router.websocket("/client")
-async def data_handle_client(ws: WebSocket, jwt_key: str = Query()):
-    print(jwt_key)
-    user_id = await get_authenticated_user_id(jwt_key)
-    print(user_id)
-    await ws.accept()
-
-    connected_client[user_id] = ws
+async def data_handle_client(
+    ws: WebSocket,
+    user_id: UUID = Depends(get_ws_authenticated_user_id),
+    session_maker: async_sessionmaker[AsyncSession] = Depends(get_session_maker),
+):
+    """Dashboard WebSocket: receives live telemetry and sends actuator commands."""
+    await ws_manager.connect_client(user_id, ws)
+    online_devices = [
+        str(dev_id)
+        for dev_id, owner_id in ws_manager.device_owners.items()
+        if owner_id == user_id
+    ]
+    await ws.send_json({"event": "connected", "online_devices": online_devices})
 
     try:
         while True:
-            thing_data = await connected_client[user_id].receive_json()
+            raw_text = await ws.receive_text()
+            try:
+                payload = json.loads(raw_text)
+            except json.JSONDecodeError:
+                await ws.send_json({"event": "error", "detail": "Invalid JSON payload"})
+                continue
+
+            if not isinstance(payload, dict):
+                await ws.send_json(
+                    {"event": "error", "detail": "Payload must be a JSON object"}
+                )
+                continue
+
+            if payload.get("type") == "ping" or payload.get("event") == "ping":
+                await ws.send_json({"event": "pong"})
+                continue
+
+            raw_thing_id = payload.get("thing_id")
+            if not raw_thing_id or "value" not in payload:
+                await ws.send_json(
+                    {
+                        "event": "error",
+                        "detail": "Command requires 'thing_id' and 'value'",
+                    }
+                )
+                continue
+
+            try:
+                thing_id = UUID(str(raw_thing_id))
+            except ValueError:
+                await ws.send_json({"event": "error", "detail": "Invalid thing_id UUID"})
+                continue
+
+            async with session_maker() as db:
+                row = await thing_crud.get_thing_with_device(db, thing_id, user_id)
+
+            if not row:
+                await ws.send_json(
+                    {
+                        "event": "error",
+                        "detail": "Thing not found or unauthorized",
+                        "thing_id": str(thing_id),
+                    }
+                )
+                continue
+
+            thing, device = row
+            if device.is_revoked:
+                await ws.send_json(
+                    {
+                        "event": "error",
+                        "detail": "Target device is revoked",
+                        "thing_id": str(thing_id),
+                    }
+                )
+                continue
+
+            if not thing.is_active:
+                await ws.send_json(
+                    {
+                        "event": "error",
+                        "detail": "Target thing is inactive",
+                        "thing_id": str(thing_id),
+                    }
+                )
+                continue
+
+            if thing.thing_type == ThingType.SENSOR:
+                await ws.send_json(
+                    {
+                        "event": "error",
+                        "detail": "Cannot send command to a read-only sensor",
+                        "thing_id": str(thing_id),
+                    }
+                )
+                continue
+
+            delivered = await ws_manager.send_to_device(
+                device.id,
+                {
+                    "event": "command",
+                    "thing_id": str(thing.id),
+                    "slug": thing.slug,
+                    "hardware_address": thing.hardware_address or "0",
+                    "data_type": thing.data_type,
+                    "value": payload["value"],
+                },
+            )
+            if not delivered:
+                await ws.send_json(
+                    {
+                        "event": "error",
+                        "detail": "Device is offline",
+                        "thing_id": str(thing_id),
+                    }
+                )
+                continue
+
+            await ws.send_json(
+                {
+                    "event": "command_ack",
+                    "thing_id": str(thing.id),
+                    "delivered": True,
+                }
+            )
 
     except WebSocketDisconnect:
-        print("client disconnect")
-        connected_client.pop(user_id, None)
+        ws_manager.disconnect_client(user_id, ws)
 
 
 @router.websocket("/device")
-async def data_handle_thing(
+async def data_handle_device(
     ws: WebSocket,
-    device_id: UUID = Depends(verify_device_session),
-    db: AsyncSession = Depends(get_db),
+    device_id: UUID = Depends(verify_ws_device_session),
+    session_maker: async_sessionmaker[AsyncSession] = Depends(get_session_maker),
 ):
-    pass
+    """Edge Device WebSocket: streams telemetry to owner clients and receives commands."""
+    async with session_maker() as db:
+        device = await device_crud.get_only_by_device_id(db, device_id)
 
+    if not device or device.is_revoked:
+        raise WebSocketException(
+            code=status.WS_1008_POLICY_VIOLATION,
+            reason="Device not found or revoked",
+        )
 
-#     user_id = device.user_id
-#     print(type(user_id))
-#     await ws.accept()
-#     connected_devices[device_id] = ws
+    user_id = device.user_id
+    by_slug, by_id = await _load_device_thing_map(session_maker, device_id)
+    await ws_manager.connect_device(device_id, user_id, ws)
 
-#     try:
-#         while True:
-#             row_data = await connected_devices[device_id].receive_text()
+    try:
+        while True:
+            raw_text = await ws.receive_text()
+            try:
+                payload = json.loads(raw_text)
+            except json.JSONDecodeError:
+                await ws.send_json({"event": "error", "detail": "Invalid JSON payload"})
+                continue
 
+            if not isinstance(payload, dict):
+                await ws.send_json(
+                    {"event": "error", "detail": "Payload must be a JSON object"}
+                )
+                continue
 
-#             if user_id in connected_client:
+            if payload.get("type") == "ping" or payload.get("event") == "ping":
+                await ws.send_json({"event": "pong"})
+                continue
 
-#                 thing_data = json.loads(row_data)
-#                 async with async_session_local() as db:
+            readings = _extract_readings(payload)
+            if not readings:
+                continue
 
-#                     for key, value in thing_data.items():
+            outbound_data: dict[str, Any] = {}
+            refreshed = False
 
-#                         thing_crypt = str(device_id) + "_" + str(key)
+            for key, hw_addr, value in readings:
+                entry = by_slug.get((key, hw_addr)) or by_id.get(key)
+                if entry is None and not refreshed:
+                    by_slug, by_id = await _load_device_thing_map(
+                        session_maker, device_id
+                    )
+                    refreshed = True
+                    entry = by_slug.get((key, hw_addr)) or by_id.get(key)
 
-#                         thing_id = thing.setdefault(thing_crypt, 0)
+                if entry is None:
+                    continue
 
-#                         if not thing_id:
+                thing_uuid, is_active = entry
+                if not is_active:
+                    continue
 
-#                             thing_id = await db.scalar(
-#                                 select(Thing.thing_id).where(
-#                                     and_(
-#                                         Thing.device_id == device_id,
-#                                         Thing.thing_name == key,
-#                                     )
-#                                 )
-#                             )
-#                             thing[thing_crypt] = thing_id
+                outbound_data[str(thing_uuid)] = value
 
-#                             thing_id = thing[thing_crypt]
+            if outbound_data:
+                await ws_manager.send_to_user(
+                    user_id,
+                    {
+                        "event": "telemetry",
+                        "device_id": str(device_id),
+                        "data": outbound_data,
+                    },
+                )
 
-#                         thing_payload = {str(thing_id): value}
-
-
-#                 await connected_client[user_id].send_json(thing_payload)
-
-#     except WebSocketDisconnect:
-#         print("device disconnect")
-#         connected_devices.pop(device_id, None)
+    except WebSocketDisconnect:
+        owner_id = ws_manager.unregister_device(device_id)
+        if owner_id is not None:
+            await ws_manager.send_to_user(
+                owner_id,
+                {
+                    "event": "device_status",
+                    "device_id": str(device_id),
+                    "online": False,
+                },
+            )
