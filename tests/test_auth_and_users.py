@@ -320,3 +320,48 @@ def test_get_user_endpoint(client: TestClient, monkeypatch: pytest.MonkeyPatch) 
         "/api/v1/users", headers={"Authorization": f"Bearer {access}"}
     )
     assert missing_res.status_code == 403
+
+
+def test_optional_profile_signup_and_legacy_none_string(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_id = uuid4()
+    created_auth = SimpleNamespace(
+        id=user_id,
+        email="noprofile@example.com",
+        verified=False,
+        created_at=datetime_utils.get_current_utc_time() - timedelta(minutes=5),
+        updated_at=None,
+    )
+    create_user_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(auth_crud, "get_auth_by_email", AsyncMock(return_value=None))
+    monkeypatch.setattr(auth_crud, "upsert_auth", AsyncMock(return_value=created_auth))
+    monkeypatch.setattr(user_crud, "create_user", create_user_mock)
+    monkeypatch.setattr(auth_services, "send_mail", AsyncMock(return_value=True))
+
+    res = client.post(
+        "/api/v1/auths/sign_up",
+        json={
+            "email": "noprofile@example.com",
+            "password": "Password@123",
+            "name": "NoProfile",
+        },
+    )
+    assert res.status_code == 201
+    saved_payload = create_user_mock.call_args.args[1]
+    assert saved_payload["profile"] is None
+
+    # Legacy DB row with literal "None" string should still serialize cleanly
+    access = token_service.generate_access_token(user_id)
+    monkeypatch.setattr(
+        user_crud,
+        "get_user_by_id",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                user_id=user_id, name="NoProfile", profile="None"
+            )
+        ),
+    )
+    user_res = client.get("/api/v1/users", headers={"Authorization": f"Bearer {access}"})
+    assert user_res.status_code == 200
+    assert user_res.json()["profile"] is None

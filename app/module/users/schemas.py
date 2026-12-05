@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from pydantic import BaseModel, HttpUrl
+from pydantic import BaseModel, HttpUrl, field_validator
 
 # =====================================================================
 #  Request Schemas
@@ -9,7 +9,7 @@ from pydantic import BaseModel, HttpUrl
 
 class CreateRequest(BaseModel):
     name: str
-    profile: HttpUrl
+    profile: HttpUrl | None = None
 
 
 # =====================================================================
@@ -35,6 +35,13 @@ class UserResponse(BaseModel):
 
     user_id: UUID
     name: str
-    profile: HttpUrl | None
+    profile: HttpUrl | None = None
+
+    @field_validator("profile", mode="before")
+    @classmethod
+    def _normalize_null_string_profile(cls, value):
+        if value in ("", "None", "null"):
+            return None
+        return value
 
     model_config = {"from_attributes": True}

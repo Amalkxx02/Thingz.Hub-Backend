@@ -91,7 +91,7 @@ async def sign_up(
     user_model = UserModel(
         user_id=auth_data.id,
         name=user.name,
-        profile=str(user.profile),
+        profile=str(user.profile) if user.profile is not None else None,
     ).model_dump()
     
     await user_crud.create_user(db, user_model)
