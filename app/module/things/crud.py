@@ -66,7 +66,7 @@ async def update_thing(db: AsyncSession, thing_id: UUID, user_id: UUID, payload:
             Thing.device_id.in_(select(Device.id).where(Device.user_id == user_id)),
         )
         .values(**payload)
-        .returning(Thing.name, Thing.unit)
+        .returning(Thing.name)
     )
     try:
         result = await db.execute(stmt)
