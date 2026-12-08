@@ -72,7 +72,6 @@ class ThingResponse(BaseModel):
     thing_type: int
     data_type: int
     name: str | None = None
-    unit: str | None = None
     slug: str
     hardware_address: str | None = "0"
     is_active: bool = True
@@ -84,7 +83,7 @@ class ThingResponse(BaseModel):
 
 
 class ThingUpdateResponse(BaseModel):
-    """Returned after updating a thing's name/unit."""
+    """Returned after updating a thing's name/meta."""
 
     name: str | None = None
     meta: ThingzMeta | None = None

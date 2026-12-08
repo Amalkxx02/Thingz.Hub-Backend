@@ -47,7 +47,7 @@ async def update(
 ) -> ThingUpdateResponse:
     payload = thing.model_dump(exclude_none=True)
     result = await crud_thing.update_thing(db, thing_id, user_id, payload)
-    return ThingUpdateResponse(name=result.name, unit=result.unit)
+    return ThingUpdateResponse(name=result.name, meta=result.meta)
 
 
 async def delete(db: AsyncSession, thing_id: UUID, user_id: UUID) -> MessageResponse:

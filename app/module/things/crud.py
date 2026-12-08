@@ -1,7 +1,8 @@
 from fastapi import HTTPException, status
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import delete, select, update
+from sqlalchemy import cast, delete, func, select, update
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import StatementError
 from app.module.things.models import Thing
@@ -49,7 +50,7 @@ async def user_thingz(db: AsyncSession, user_id: UUID):
 async def update_thing(db: AsyncSession, thing_id: UUID, user_id: UUID, payload: dict):
     if not payload:
         result = await db.execute(
-            select(Thing.name, Thing.unit).where(
+            select(Thing.name, Thing.meta).where(
                 Thing.id == thing_id,
                 Thing.device_id.in_(select(Device.id).where(Device.user_id == user_id)),
             )
@@ -59,6 +60,12 @@ async def update_thing(db: AsyncSession, thing_id: UUID, user_id: UUID, payload:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "No thing found to update")
         return row
 
+    # Merge incoming meta keys into the existing JSONB instead of overwriting it
+    if "meta" in payload:
+        payload["meta"] = func.coalesce(Thing.meta, cast({}, JSONB)).op("||")(
+            cast(payload["meta"], JSONB)
+        )
+
     stmt = (
         update(Thing)
         .where(
@@ -66,7 +73,7 @@ async def update_thing(db: AsyncSession, thing_id: UUID, user_id: UUID, payload:
             Thing.device_id.in_(select(Device.id).where(Device.user_id == user_id)),
         )
         .values(**payload)
-        .returning(Thing.name)
+        .returning(Thing.name, Thing.meta)
     )
     try:
         result = await db.execute(stmt)
