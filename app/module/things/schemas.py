@@ -27,10 +27,38 @@ class EdgeThingzRequest(BaseModel):
     data_type: DataType
     thing_type: ThingType
 
+class ThingzMeta(BaseModel):
+    # Numeric & display formatting (INT / FLOAT / VECTOR3)
+    unit: str | None = None          # e.g. "°C", "%", "V", "m/s²" (optional for BOOL/STRING/DICT)
+    min: float | None = None         # gauge/slider lower bound
+    max: float | None = None         # gauge/slider upper bound
+    step: float | None = None        # slider increment for actuators (e.g. 0.5, 1)
+    precision: int | None = None     # decimal places in UI (e.g. 1 or 2)
+
+    # Alerting thresholds
+    warn_min: float | None = None
+    warn_max: float | None = None
+
+    # Boolean / state labels (BOOL / ACTUATOR / HYBRID)
+    true_label: str | None = None    # e.g. "ON", "Open"
+    false_label: str | None = None   # e.g. "OFF", "Closed"
+    invert: bool | None = None       # for active-low relays
+
+    # Enum / multi-field hints (STRING / DICT)
+    options: list[str] | None = None # preset modes e.g. ["auto", "cool", "heat"]
+
+    # UI presentation
+    icon: str | None = None          # e.g. "thermometer", "lightbulb"
+    color: str | None = None         # e.g. "#27ae60"
+
+    model_config = {"extra": "allow"}
+
+
+
 
 class UpdateThingRequest(BaseModel):
     name: str | None = None
-    unit: str | None = None
+    meta: ThingzMeta | None = None
 
 
 # ──────────────────── Response Schemas ──────────────────── #
@@ -59,8 +87,7 @@ class ThingUpdateResponse(BaseModel):
     """Returned after updating a thing's name/unit."""
 
     name: str | None = None
-    unit: str | None = None
-
+    meta: ThingzMeta | None = None
 
 class ThingToggleResponse(BaseModel):
     """Returned after toggling a thing's active status."""

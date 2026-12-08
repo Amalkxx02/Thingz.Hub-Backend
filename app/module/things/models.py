@@ -34,7 +34,6 @@ class Thing(Base):
     data_type = Column(Integer, nullable=False)
 
     name = Column(String, nullable=True)
-    unit = Column(String, nullable=True)
 
     slug = Column(String, nullable=False)
     hardware_address = Column(String, nullable=True, server_default="0")
